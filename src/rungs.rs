@@ -10,7 +10,7 @@
 pub const SELF_TEST_FAILED: &str = "FAILED: ";
 
 /// **What a verdict says before it names the checks this machine had nothing for**:
-/// `<system> self-test: 9 of 13 passed, 3 absent: block_device clock true_random_number_generator`.
+/// `<system> self-test: v1 9 of 13 passed, 3 absent: block_device clock true_random_number_generator`.
 ///
 /// An absent check neither passed nor failed: the machine has no device for it to test, and the
 /// kernel's line for that check says which. The verdict stays green unless something says
@@ -48,11 +48,13 @@ pub const SELF_TEST_CHECKS: &[&str] = &[
     "entropy",
 ];
 
-/// **The lengths [`SELF_TEST_CHECKS`] had before, for reading a log a kernel of that time
-/// printed.** A captured bench log and a board still running an older image say `5 of 5 passed`,
-/// and that verdict was green against the list its kernel was built with. A reader accepts these
-/// totals as well as the current one; a kernel built from this version always counts against the
-/// current list, so it cannot print one of them.
+/// **The lengths [`SELF_TEST_CHECKS`] had before**, which a verdict's total may carry. A reader
+/// accepts these totals as well as the current one; a kernel built from this version always
+/// counts against the current list, so it cannot print one of them.
+///
+/// The kernels that counted 5 and 13 checks printed their verdict before it carried a version, as
+/// `5 of 5 passed`, and the reader refuses such a line
+/// ([`ErrorKind::MissingVersion`](crate::verdict::ErrorKind::MissingVersion)).
 ///
 /// | length | the list held |
 /// |---|---|

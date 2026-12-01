@@ -8,7 +8,7 @@ Expected to fail: an arithmetic overflow in `leading_number`.
 diff --git a/src/verdict.rs b/src/verdict.rs
 --- a/src/verdict.rs
 +++ b/src/verdict.rs
-@@ -504,9 +504,7 @@
+@@ -613,9 +613,7 @@
      let mut value = 0usize;
      let mut end = 0;
      while end < bytes.len() && bytes[end].is_ascii_digit() {

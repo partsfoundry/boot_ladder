@@ -10,31 +10,72 @@ use crate::{
 };
 
 /// How many checks there are: the length of [`SELF_TEST_CHECKS`].
-pub const CHECKS: usize = SELF_TEST_CHECKS.len();
+pub const SELF_TEST_CHECK_COUNT: usize = SELF_TEST_CHECKS.len();
+
+/// **The version of the verdict's grammar**, which the verdict prints as `v1` before its counts.
+/// A reader reads this version only and refuses any other
+/// ([`ErrorKind::UnsupportedVersion`]), so a later writer that changes the grammar is refused by
+/// name rather than misread.
+///
+/// The name of this constant and the spelling of the token are provisional.
+pub const VERSION: usize = 1;
 
 // The tally is three bitmasks over the list, one bit per check, and its packed form puts the three
 // in one word, [`PACKED_FIELD_BITS`] each.
-const _: () = assert!(CHECKS <= PACKED_FIELD_BITS as usize);
+const _: () = assert!(SELF_TEST_CHECK_COUNT <= PACKED_FIELD_BITS as usize);
 
 /// **How many bits each of the three masks takes in [`Tally::to_packed`]'s word.** Three fields of
 /// 21 fit 63 bits, so the list can grow to 21 checks before the packed form must change.
 pub const PACKED_FIELD_BITS: u32 = 21;
 
-/// **The index of `name` in [`SELF_TEST_CHECKS`].** Evaluated in a `const`, an unlisted name is a
-/// compile error, so a check the list does not name cannot record an outcome at all:
+/// **One check on [`SELF_TEST_CHECKS`].** Only [`check`] and [`Check::all`] make one, so a
+/// check the list does not name cannot record an outcome or print a line.
+///
+/// The name of this type is provisional.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Check {
+    index: usize,
+}
+
+impl Check {
+    /// **Every check on the list, in list order**, for a caller that walks them all.
+    ///
+    /// The name of this function is provisional.
+    pub fn all() -> impl Iterator<Item = Self> + Clone {
+        (0..SELF_TEST_CHECK_COUNT).map(|index| Self { index })
+    }
+
+    /// **The check's name**, as [`SELF_TEST_CHECKS`] spells it.
+    ///
+    /// The name of this method is provisional.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        SELF_TEST_CHECKS[self.index]
+    }
+
+    /// The check's bit in each of the tally's masks.
+    const fn bit(self) -> u64 {
+        1 << self.index
+    }
+}
+
+/// **The check called `name` on [`SELF_TEST_CHECKS`].** Evaluated in a `const`, an unlisted name
+/// is a compile error, so a check the list does not name cannot record an outcome at all:
 /// `const { boot_ladder::verdict::check("timer") }`.
 ///
 /// # Panics
 ///
 /// When `name` is not on the list, which in a `const` stops the build.
 #[must_use]
-pub const fn check(name: &str) -> usize {
-    let mut i = 0;
-    while i < CHECKS {
-        if strings_are_equal(SELF_TEST_CHECKS[i], name) {
-            return i;
+pub const fn check(name: &str) -> Check {
+    let mut rest = SELF_TEST_CHECKS;
+    let mut index = 0;
+    while let [first, ref tail @ ..] = *rest {
+        if strings_are_equal(first, name) {
+            return Check { index };
         }
-        i += 1;
+        rest = tail;
+        index += 1;
     }
     panic!("not a check in boot_ladder::SELF_TEST_CHECKS");
 }
@@ -55,8 +96,10 @@ const fn strings_are_equal(a: &str, b: &str) -> bool {
     true
 }
 
-/// **What one check came to.**
+/// **What one check came to.** A later version may add an outcome, so a `match` on it needs a
+/// wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Outcome {
     /// It ran and its claim held.
     Passed,
@@ -80,7 +123,7 @@ impl Outcome {
     }
 }
 
-/// **The running tally**: which checks passed, failed or were absent, one bit each, by index into
+/// **The running tally**: which checks passed, failed or were absent, one bit each, by place in
 /// [`SELF_TEST_CHECKS`]. No allocation, because a self-test that could fail to report by running
 /// out of memory would report on the wrong thing.
 ///
@@ -107,7 +150,7 @@ impl Outcome {
 /// // Every check nobody recorded fails by name before the verdict prints.
 /// let unrecorded = tally.fail_unrecorded().count();
 /// let line = tally.verdict(Heads::new("example")).to_string();
-/// assert!(line.starts_with("example self-test: 1 of 15 passed, 1 absent: clock, 13 FAILED: "));
+/// assert!(line.starts_with("example self-test: v1 1 of 15 passed, 1 absent: clock, 13 FAILED: "));
 /// # assert_eq!(unrecorded, 12);
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -129,8 +172,8 @@ impl Tally {
     }
 
     /// Record `check`'s outcome. A second record of the same check replaces the first.
-    pub fn record(&mut self, check: usize, outcome: Outcome) {
-        let bit = 1u64 << check;
+    pub fn record(&mut self, check: Check, outcome: Outcome) {
+        let bit = check.bit();
         self.passed &= !bit;
         self.failed &= !bit;
         self.absent &= !bit;
@@ -143,17 +186,18 @@ impl Tally {
 
     /// Whether `check` has an outcome yet.
     #[must_use]
-    pub fn is_recorded(&self, check: usize) -> bool {
-        (self.passed | self.failed | self.absent) & (1 << check) != 0
+    pub fn is_recorded(&self, check: Check) -> bool {
+        let bit = check.bit();
+        self.passed & bit != 0 || self.failed & bit != 0 || self.absent & bit != 0
     }
 
-    /// **Fail every listed check that recorded nothing, and return their names**, for the caller
-    /// to print a line for each before the verdict. The total is the list's length, not how many
-    /// checks ran, so a check that never ran reads as `FAILED` by name on every architecture.
-    pub fn fail_unrecorded(&mut self) -> impl Iterator<Item = &'static str> + use<> {
+    /// **Fail every listed check that recorded nothing, and return them**, for the caller to print
+    /// a line for each before the verdict. The total is the list's length, not how many checks
+    /// ran, so a check that never ran reads as `FAILED` by name on every architecture.
+    pub fn fail_unrecorded(&mut self) -> impl Iterator<Item = Check> + use<> {
         let missing = !(self.passed | self.failed | self.absent) & all_checks();
         self.failed |= missing;
-        names(missing)
+        checks_in(missing)
     }
 
     /// The tally as the three words the kernel hands over: passed, failed, absent.
@@ -207,29 +251,26 @@ impl Tally {
 
 /// Every listed check's bit.
 const fn all_checks() -> u64 {
-    if CHECKS == 64 {
+    if SELF_TEST_CHECK_COUNT == 64 {
         u64::MAX
     } else {
-        (1u64 << CHECKS) - 1
+        (1u64 << SELF_TEST_CHECK_COUNT) - 1
     }
 }
 
-/// The names of the checks whose bits are set in `mask`, in list order.
-fn names(mask: u64) -> impl Iterator<Item = &'static str> {
-    SELF_TEST_CHECKS
-        .iter()
-        .enumerate()
-        .filter(move |(i, _)| mask & (1 << i) != 0)
-        .map(|(_, &name)| name)
+/// The checks whose bits are set in `mask`, in list order.
+fn checks_in(mask: u64) -> impl Iterator<Item = Check> {
+    Check::all().filter(move |check| mask & check.bit() != 0)
 }
 
-/// **The verdict line**: `<system> self-test: 9 of 15 passed, 4 absent: block_device
+/// **The verdict line**: `<system> self-test: v1 9 of 15 passed, 4 absent: block_device
 /// device_interrupt clock true_random_number_generator, 2 FAILED: exceptions userspace`.
 ///
-/// The counts are there on success as well as on failure, so "ran nothing and passed" reads
-/// differently from "ran the set and passed". Absences come before failures, so a matcher reading
-/// the names after `FAILED: ` to the end of the line reads only failures. Names appear in list
-/// order. Built by `Display` rather than by joining, so nothing allocates.
+/// `v1` is the grammar's [`VERSION`]. The counts are there on success as well as on failure, so
+/// "ran nothing and passed" reads differently from "ran the set and passed". Absences come before
+/// failures, so a matcher reading the names after `FAILED: ` to the end of the line reads only
+/// failures. Names appear in list order. Built by `Display` rather than by joining, so nothing
+/// allocates.
 #[derive(Clone, Copy, Debug)]
 pub struct Verdict<'a> {
     tally: &'a Tally,
@@ -240,7 +281,11 @@ impl fmt::Display for Verdict<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let t = self.tally;
         let head = self.heads.self_test();
-        write!(f, "{head}{} of {CHECKS} passed", t.passed.count_ones())?;
+        let passed = t.passed.count_ones();
+        write!(
+            f,
+            "{head}v{VERSION} {passed} of {SELF_TEST_CHECK_COUNT} passed"
+        )?;
         if t.absent != 0 {
             write!(f, ", {} {SELF_TEST_ABSENT}", t.absent.count_ones())?;
             write_names(f, t.absent)?;
@@ -255,11 +300,11 @@ impl fmt::Display for Verdict<'_> {
 
 /// Names separated by single spaces.
 fn write_names(f: &mut fmt::Formatter<'_>, mask: u64) -> fmt::Result {
-    for (i, name) in names(mask).enumerate() {
+    for (i, check) in checks_in(mask).enumerate() {
         if i > 0 {
             f.write_str(" ")?;
         }
-        f.write_str(name)?;
+        f.write_str(check.name())?;
     }
     Ok(())
 }
@@ -267,18 +312,29 @@ fn write_names(f: &mut fmt::Formatter<'_>, mask: u64) -> fmt::Result {
 /// **One check's line**: `  self-test       : timer      ok      <detail>`, with `FAILED` or
 /// `absent` in the outcome's place. The detail carries the numbers the check measured, because
 /// `ok` alone tells a reader nothing they can act on when the next boot says `FAILED`.
+#[derive(Clone, Copy, Debug)]
 pub struct CheckLine<'a> {
-    /// The check's name, from [`SELF_TEST_CHECKS`].
-    pub name: &'a str,
-    /// What it came to.
-    pub outcome: Outcome,
-    /// The numbers it measured, or the reason it was absent.
-    pub detail: fmt::Arguments<'a>,
+    check: Check,
+    outcome: Outcome,
+    detail: fmt::Arguments<'a>,
+}
+
+impl<'a> CheckLine<'a> {
+    /// **The line for `check`**, which came to `outcome`, with `detail`: the numbers it measured,
+    /// or the reason it was absent.
+    #[must_use]
+    pub const fn new(check: Check, outcome: Outcome, detail: fmt::Arguments<'a>) -> Self {
+        Self {
+            check,
+            outcome,
+            detail,
+        }
+    }
 }
 
 impl fmt::Display for CheckLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (name, word) = (self.name, self.outcome.word());
+        let (name, word) = (self.check.name(), self.outcome.word());
         write!(
             f,
             "  self-test       : {name:<10} {word:<7} {}",
@@ -291,16 +347,38 @@ impl fmt::Display for CheckLine<'_> {
 /// `<system> self-test subject: thread 19, which the userspace check kills on purpose`.
 ///
 /// The thread id is decimal, as the kernel prints it in its own report of the kill (`user thread
-/// 19 killed: ...`), so a gate can match the two by number. A gate that fails on a killed thread can exclude exactly
-/// the threads these lines name and fail every other kill; [`subject_thread`] reads the number
-/// back.
+/// 19 killed: ...`), so a gate can match the two by number. A gate that fails on a killed thread
+/// can exclude exactly the threads these lines name and fail every other kill;
+/// [`thread_in`](SubjectLine::thread_in) reads the number back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SubjectLine<'a> {
-    /// The system's heads, whose [`self_test_subject`](Heads::self_test_subject) begins the line.
-    pub heads: Heads<'a>,
-    /// The thread's id, as the kernel reports it.
-    pub thread: u64,
-    /// The check that kills it, from [`SELF_TEST_CHECKS`].
-    pub check: &'a str,
+    heads: Heads<'a>,
+    thread: u64,
+    check: Check,
+}
+
+impl<'a> SubjectLine<'a> {
+    /// **The line under `heads`** naming `thread`, the kernel's id for the thread that `check`
+    /// kills.
+    #[must_use]
+    pub const fn new(heads: Heads<'a>, thread: u64, check: Check) -> Self {
+        Self {
+            heads,
+            thread,
+            check,
+        }
+    }
+
+    /// **The thread a subject line under `heads` names**, from anywhere in `line`, or `None` when
+    /// `line` carries no such subject line.
+    #[must_use]
+    pub fn thread_in(heads: Heads<'_>, line: &str) -> Option<u64> {
+        let at = heads.self_test_subject().find_in(line)?.end;
+        let digits = line[at..]
+            .find(|c: char| !c.is_ascii_digit())
+            .map_or(&line[at..], |end| &line[at..at + end]);
+        digits.parse().ok()
+    }
 }
 
 impl fmt::Display for SubjectLine<'_> {
@@ -310,30 +388,19 @@ impl fmt::Display for SubjectLine<'_> {
             "{}{}, which the {} check kills on purpose",
             self.heads.self_test_subject(),
             self.thread,
-            self.check
+            self.check.name()
         )
     }
 }
 
-/// **The thread a [`SubjectLine`] under `heads` names**, from anywhere in `line`, or `None` when
-/// `line` carries no such subject line.
-#[must_use]
-pub fn subject_thread(heads: Heads<'_>, line: &str) -> Option<u64> {
-    let at = heads.self_test_subject().find_in(line)?.end;
-    let digits = line[at..]
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or(&line[at..], |end| &line[at..at + end]);
-    digits.parse().ok()
-}
-
-/// **A verdict line's tail, read back**: the counts and the two name lists that follow the
-/// [`self_test`](Heads::self_test) head, in the grammar [`Verdict`] prints. Writer and readers
-/// share this one grammar, so a change to a separator breaks the round-trip test here and not a
-/// reader on a bench.
+/// **A verdict line's tail, read back**: the version, the counts and the two name lists that
+/// follow the [`self_test`](Heads::self_test) head, in the grammar [`Verdict`] prints. Writer and
+/// readers share this one grammar, so a change to a separator breaks the round-trip test here and
+/// not a reader on a bench.
 ///
-/// `X of Y passed`, then optionally `, N absent: <names>`, then optionally `, M FAILED: <names>`.
-/// Names are `[a-z0-9_]` words separated by single spaces. It borrows the line and allocates
-/// nothing.
+/// `v1 X of Y passed`, then optionally `, N absent: <names>`, then optionally `, M FAILED:
+/// <names>`. Names are `[a-z0-9_]` words separated by single spaces. It borrows the line and
+/// allocates nothing.
 ///
 /// # Examples
 ///
@@ -347,7 +414,7 @@ pub fn subject_thread(heads: Heads<'_>, line: &str) -> Option<u64> {
 /// fn is_green(heads: Heads<'_>, transcript: &str) -> Result<bool, Error> {
 ///     let mut green = false;
 ///     for line in transcript.lines() {
-///         if let Some(verdict) = ParsedVerdict::in_line(heads, line) {
+///         if let Some(verdict) = ParsedVerdict::find_in(heads, line) {
 ///             let verdict = verdict?;
 ///             green = !verdict.is_red() && verdict.has_known_total();
 ///         }
@@ -356,21 +423,18 @@ pub fn subject_thread(heads: Heads<'_>, line: &str) -> Option<u64> {
 /// }
 ///
 /// let heads = Heads::new("example");
-/// let log = "example on x86_64 (qemu)\nexample self-test: 14 of 15 passed, 1 absent: clock\n";
+/// let log = "example on x86_64 (qemu)\nexample self-test: v1 14 of 15 passed, 1 absent: clock\n";
 /// assert_eq!(is_green(heads, log), Ok(true));
 /// // A total the list never had is not green, however many passed.
-/// assert_eq!(is_green(heads, "example self-test: 0 of 0 passed"), Ok(false));
+/// assert_eq!(is_green(heads, "example self-test: v1 0 of 0 passed"), Ok(false));
 /// // A damaged tail is a refusal that says where the reader stopped.
-/// let refusal = is_green(heads, "example self-test: 14 of 15 pas").unwrap_err();
-/// assert_eq!(refusal.offset(), 27);
+/// let refusal = is_green(heads, "example self-test: v1 14 of 15 pas").unwrap_err();
+/// assert_eq!(refusal.offset(), 30);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ParsedVerdict<'a> {
-    /// How many checks passed.
-    pub passed: usize,
-    /// How many checks the verdict counted: [`CHECKS`] for a kernel built from this list, and one
-    /// of [`EARLIER_SELF_TEST_CHECK_COUNTS`] for an older one.
-    pub total: usize,
+    passed: usize,
+    total: usize,
     absent: Option<(usize, &'a str)>,
     failed: Option<(usize, &'a str)>,
 }
@@ -386,31 +450,40 @@ impl<'a> ParsedVerdict<'a> {
     /// Each [`ErrorKind`] that [`parse`](ParsedVerdict::parse) returns, with the
     /// [`offset`](Error::offset) counted from the start of `line`.
     #[must_use]
-    pub fn in_line(heads: Heads<'_>, line: &'a str) -> Option<Result<Self, Error>> {
+    pub fn find_in(heads: Heads<'_>, line: &'a str) -> Option<Result<Self, Error>> {
         let at = heads.self_test().find_in(line)?.end;
         Some(Self::parse(&line[at..]).map_err(|refusal| refusal.after(at)))
     }
 
-    /// **The verdict whose tail is `tail`**, the text after the head, refused when it is not the
-    /// grammar, so an unfamiliar line is never reported as counts it did not print. Trailing white
-    /// space is ignored.
+    /// **The verdict whose tail is `tail`**, the text after the head. Trailing white space is
+    /// ignored. Any other tail that [`Verdict`] cannot print is refused, so an unfamiliar or
+    /// damaged line is never reported as counts it did not print.
     ///
     /// # Errors
     ///
     /// The refusal's [`offset`](Error::offset) is the byte of `tail` where the reader stopped, and
     /// its [`kind`](Error::kind) is one of:
     ///
+    /// - [`ErrorKind::MissingVersion`]: the tail does not open with `v` and a version.
+    /// - [`ErrorKind::UnsupportedVersion`]: a version other than [`VERSION`].
     /// - [`ErrorKind::MissingCount`]: no digit where the grammar has a count.
+    /// - [`ErrorKind::LeadingZero`]: a count of more than one digit that begins with `0`.
     /// - [`ErrorKind::CountTooLarge`]: a count that does not fit a `usize`.
-    /// - [`ErrorKind::UnexpectedText`]: the grammar's fixed words (` of `, ` passed`, the space
-    ///   after a list's count) are not there.
-    /// - [`ErrorKind::UnexpectedByteInNames`]: a name list holds a byte that is not a lower-case
-    ///   ASCII letter, a digit, an underscore or a space.
+    /// - [`ErrorKind::UnexpectedText`]: the grammar's fixed words (` of `, ` passed`, the spaces
+    ///   after the version and a list's count) are not there.
+    /// - [`ErrorKind::UnexpectedByteInNames`]: a name holds a byte that is not a lower-case ASCII
+    ///   letter, a digit or an underscore.
+    /// - [`ErrorKind::EmptyName`]: a name list is empty, or its names are not separated by single
+    ///   spaces.
+    /// - [`ErrorKind::CountMismatch`]: a list's count differs from the number of names after it.
     /// - [`ErrorKind::TrailingText`]: text follows the last list, or the lists are out of order.
+    /// - [`ErrorKind::CountsExceedTotal`]: passed, absent and failed together exceed the total.
     pub fn parse(tail: &'a str) -> Result<Self, Error> {
         let tail = tail.trim_ascii_end();
-        let (passed, at) = count(tail, 0)?;
+        let at = version(tail)?;
+        let (passed, at) = count(tail, at)?;
         let at = word(tail, at, " of ")?;
+        let total_at = at;
         let (total, at) = count(tail, at)?;
         let at = word(tail, at, " passed")?;
         let (absent, at) = match segment(tail, at, SELF_TEST_ABSENT)? {
@@ -424,22 +497,46 @@ impl<'a> ParsedVerdict<'a> {
         if at < tail.len() {
             return Err(Error::new(ErrorKind::TrailingText, at));
         }
-        Ok(Self {
+        let verdict = Self {
             passed,
             total,
             absent,
             failed,
-        })
+        };
+        let counted = passed
+            .checked_add(verdict.absent_count())
+            .and_then(|sum| sum.checked_add(verdict.failed_count()));
+        match counted {
+            Some(counted) if counted <= total => Ok(verdict),
+            _ => Err(Error::new(ErrorKind::CountsExceedTotal, total_at)),
+        }
     }
 
-    /// **Whether the total is one a kernel ever counted against**: [`CHECKS`], or one of
-    /// [`EARLIER_SELF_TEST_CHECK_COUNTS`] for an older kernel. A reader fails a verdict whose total
-    /// is neither, so that `0 of 0 passed` does not read as green.
+    /// How many checks the verdict says passed.
+    ///
+    /// The name of this method is provisional.
+    #[must_use]
+    pub const fn passed_count(&self) -> usize {
+        self.passed
+    }
+
+    /// **How many checks the verdict counted**: [`SELF_TEST_CHECK_COUNT`] for a writer built from
+    /// this list, and one of [`EARLIER_SELF_TEST_CHECK_COUNTS`] for an older one.
+    ///
+    /// The name of this method is provisional.
+    #[must_use]
+    pub const fn total(&self) -> usize {
+        self.total
+    }
+
+    /// **Whether the total is one a kernel ever counted against**: [`SELF_TEST_CHECK_COUNT`], or
+    /// one of [`EARLIER_SELF_TEST_CHECK_COUNTS`] for an older kernel. A reader fails a verdict
+    /// whose total is neither, so that `0 of 0 passed` does not read as green.
     ///
     /// The name of this method is provisional.
     #[must_use]
     pub fn has_known_total(&self) -> bool {
-        self.total == CHECKS || EARLIER_SELF_TEST_CHECK_COUNTS.contains(&self.total)
+        self.total == SELF_TEST_CHECK_COUNT || EARLIER_SELF_TEST_CHECK_COUNTS.contains(&self.total)
     }
 
     /// How many checks the verdict says were absent: `0` when it has no absent list.
@@ -462,25 +559,40 @@ impl<'a> ParsedVerdict<'a> {
 
     /// The names the verdict lists as absent, in the order printed.
     pub fn absent_names(&self) -> impl Iterator<Item = &'a str> + use<'a> {
-        self.absent
-            .map_or("", |(_, names)| names)
-            .split(' ')
-            .filter(|n| !n.is_empty())
+        list(self.absent)
     }
 
     /// The names the verdict lists as failed, in the order printed.
     pub fn failed_names(&self) -> impl Iterator<Item = &'a str> + use<'a> {
-        self.failed
-            .map_or("", |(_, names)| names)
-            .split(' ')
-            .filter(|n| !n.is_empty())
+        list(self.failed)
     }
+}
+
+/// The names of one list, which [`segment`] checked: non-empty and one space apart.
+fn list(segment: Option<(usize, &str)>) -> impl Iterator<Item = &str> {
+    let names = segment.map(|(_, names)| names);
+    names.into_iter().flat_map(|names| names.split(' '))
+}
+
+/// The byte after the version token, `v1 `, which opens `tail`.
+fn version(tail: &str) -> Result<usize, Error> {
+    if !tail.starts_with('v') {
+        return Err(Error::new(ErrorKind::MissingVersion, 0));
+    }
+    let (found, at) = count(tail, 1)?;
+    if found != VERSION {
+        return Err(Error::new(ErrorKind::UnsupportedVersion { found }, 1));
+    }
+    word(tail, at, " ")
 }
 
 /// The count at byte `at` of `tail` and the byte after it.
 fn count(tail: &str, at: usize) -> Result<(usize, usize), Error> {
     let bytes = &tail.as_bytes()[at..];
     match leading_number(bytes) {
+        Some((_, end)) if end > 1 && bytes[0] == b'0' => {
+            Err(Error::new(ErrorKind::LeadingZero, at))
+        }
         Some((value, end)) => Ok((value, at + end)),
         None if bytes.first().is_some_and(u8::is_ascii_digit) => {
             Err(Error::new(ErrorKind::CountTooLarge, at))
@@ -516,7 +628,8 @@ fn leading_number(bytes: &[u8]) -> Option<(usize, usize)> {
 /// next comma or the end) and the byte after them. `None` when `tail` holds no segment with this
 /// marker there, so the next segment, or the end, is tried at the same byte.
 ///
-/// A `, ` always opens a segment, so a count must follow it whichever list it opens.
+/// A `, ` always opens a segment, so a count must follow it whichever list it opens, and the count
+/// must be the number of names.
 fn segment<'a>(
     tail: &'a str,
     at: usize,
@@ -536,17 +649,37 @@ fn segment<'a>(
         .iter()
         .position(|&b| b == b',')
         .map_or(bytes.len(), |length| start + length);
-    // A check's name is `[a-z0-9_]`, so a list holds those and the spaces between them.
-    let plain = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b' ');
-    match bytes[start..end].iter().position(|b| !plain(b)) {
-        Some(bad) => Err(Error::new(ErrorKind::UnexpectedByteInNames, start + bad)),
-        None => Ok(Some((count, &tail[start..end], end))),
+    if count_names(bytes, start, end)? != count {
+        return Err(Error::new(ErrorKind::CountMismatch, at + 2));
     }
+    Ok(Some((count, &tail[start..end], end)))
+}
+
+/// **How many names bytes `start..end` hold**, refused unless they are one or more check names
+/// separated by single spaces. A check's name is `[a-z0-9_]`.
+fn count_names(bytes: &[u8], start: usize, end: usize) -> Result<usize, Error> {
+    let mut names = 0;
+    let mut name_start = start;
+    for (at, &b) in bytes.iter().enumerate().take(end).skip(start) {
+        if b == b' ' {
+            if at == name_start {
+                return Err(Error::new(ErrorKind::EmptyName, at));
+            }
+            names += 1;
+            name_start = at + 1;
+        } else if !(b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(Error::new(ErrorKind::UnexpectedByteInNames, at));
+        }
+    }
+    if end == name_start {
+        return Err(Error::new(ErrorKind::EmptyName, end));
+    }
+    Ok(names + 1)
 }
 
 /// **Why a verdict's tail is not the grammar, and where the reader stopped.**
 ///
-/// [`ParsedVerdict::parse`] and [`ParsedVerdict::in_line`] return it. The name of this type is
+/// [`ParsedVerdict::parse`] and [`ParsedVerdict::find_in`] return it. The name of this type is
 /// provisional.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Error {
@@ -571,7 +704,7 @@ impl Error {
     }
 
     /// **The byte where the reader stopped**: in the tail for [`ParsedVerdict::parse`], in the
-    /// line for [`ParsedVerdict::in_line`].
+    /// line for [`ParsedVerdict::find_in`].
     #[must_use]
     pub const fn offset(&self) -> usize {
         self.offset
@@ -591,29 +724,56 @@ impl core::error::Error for Error {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
+    /// The tail does not open with `v` and a version.
+    MissingVersion,
+    /// A version other than [`VERSION`], which a later writer printed for a grammar this reader
+    /// does not know.
+    UnsupportedVersion {
+        /// The version the line carries.
+        found: usize,
+    },
     /// No digit where the grammar has a count.
     MissingCount,
+    /// A count of more than one digit that begins with `0`, which the writer never prints.
+    LeadingZero,
     /// A count that does not fit a `usize`.
     CountTooLarge,
-    /// The grammar's fixed words (` of `, ` passed`, the space after a list's count) are not
-    /// there.
+    /// The grammar's fixed words (` of `, ` passed`, the spaces after the version and a list's
+    /// count) are not there.
     UnexpectedText,
-    /// A name list holds a byte that is not a lower-case ASCII letter, a digit, an underscore or a
-    /// space.
+    /// A name holds a byte that is not a lower-case ASCII letter, a digit or an underscore.
     UnexpectedByteInNames,
+    /// A name list is empty, or its names are not separated by single spaces.
+    EmptyName,
+    /// A list's count differs from the number of names after it.
+    CountMismatch,
     /// Text follows the last list, or the lists are out of order.
     TrailingText,
+    /// Passed, absent and failed together exceed the total.
+    CountsExceedTotal,
 }
 
 impl fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::MissingCount => "no count where the verdict has one",
-            Self::CountTooLarge => "a count too large for a usize",
-            Self::UnexpectedText => "text other than the verdict's fixed words",
-            Self::UnexpectedByteInNames => "a byte no check name holds, in a name list",
-            Self::TrailingText => "text after the verdict's last list",
-        })
+        match self {
+            Self::UnsupportedVersion { found } => {
+                write!(f, "version {found}, which this reader does not read")
+            }
+            Self::MissingVersion => f.write_str("no version where the verdict has one"),
+            Self::MissingCount => f.write_str("no count where the verdict has one"),
+            Self::LeadingZero => f.write_str("a count with a leading zero"),
+            Self::CountTooLarge => f.write_str("a count too large for a usize"),
+            Self::UnexpectedText => f.write_str("text other than the verdict's fixed words"),
+            Self::UnexpectedByteInNames => {
+                f.write_str("a byte no check name holds, in a name list")
+            }
+            Self::EmptyName => f.write_str("an empty name in a name list"),
+            Self::CountMismatch => {
+                f.write_str("a count that differs from the names listed after it")
+            }
+            Self::TrailingText => f.write_str("text after the verdict's last list"),
+            Self::CountsExceedTotal => f.write_str("more checks counted than the total"),
+        }
     }
 }
 
@@ -626,36 +786,51 @@ mod tests {
     use super::*;
 
     const HEADS: Heads<'static> = Heads::new("example");
+    const COUNT: usize = SELF_TEST_CHECK_COUNT;
+
+    /// A tally with every check passed.
+    fn all_passed() -> Tally {
+        let mut t = Tally::new();
+        for check in Check::all() {
+            t.record(check, Outcome::Passed);
+        }
+        t
+    }
 
     /// The line a green tally prints is the shape a console reader reads.
     #[test]
     fn a_tally_prints_the_verdict_the_console_reads() {
-        let mut t = Tally::new();
-        for i in 0..CHECKS {
-            t.record(i, Outcome::Passed);
-        }
+        let mut t = all_passed();
         t.record(check("block_device"), Outcome::Absent);
         t.record(check("userspace"), Outcome::Failed);
         assert_eq!(
             format!("{}", t.verdict(HEADS)),
             format!(
-                "example self-test: {} of {CHECKS} passed, 1 absent: block_device, 1 FAILED: userspace",
-                CHECKS - 2
+                "example self-test: v1 {} of {COUNT} passed, 1 absent: block_device, 1 FAILED: userspace",
+                COUNT - 2
             )
         );
+    }
+
+    /// The checks walk the list in order, and each names its own entry.
+    #[test]
+    fn the_checks_are_the_list_in_order() {
+        let names: Vec<_> = Check::all().map(Check::name).collect();
+        assert_eq!(names, SELF_TEST_CHECKS);
+        for (index, name) in SELF_TEST_CHECKS.iter().enumerate() {
+            assert_eq!(check(name), Check { index });
+        }
     }
 
     /// A check nobody recorded is named as a failure, so a half that never ran shows by name.
     #[test]
     fn an_unrecorded_check_fails_by_name() {
         let mut t = Tally::new();
-        for i in 0..CHECKS {
-            if i != check("teardown") {
-                t.record(i, Outcome::Passed);
-            }
+        for check in Check::all().filter(|&c| c != check("teardown")) {
+            t.record(check, Outcome::Passed);
         }
         let missing: Vec<_> = t.fail_unrecorded().collect();
-        assert_eq!(missing, ["teardown"]);
+        assert_eq!(missing, [check("teardown")]);
         assert!(format!("{}", t.verdict(HEADS)).ends_with("1 FAILED: teardown"));
     }
 
@@ -667,7 +842,7 @@ mod tests {
         t.record(check("device_interrupt"), Outcome::Absent);
         t.record(check("timer"), Outcome::Failed);
         assert_eq!(Tally::from_words(t.to_words()), t);
-        let both = 1 << check("mapping");
+        let both = check("mapping").bit();
         let forged = Tally::from_words([both, both, 0]);
         assert_eq!(forged.to_words(), [0, both, 0]);
     }
@@ -675,19 +850,16 @@ mod tests {
     /// The packed word carries the same tally as the three words, and keeps the worst outcome.
     #[test]
     fn the_packed_word_round_trips_and_keeps_the_worst() {
-        let mut t = Tally::new();
-        for i in 0..CHECKS {
-            t.record(i, Outcome::Passed);
-        }
+        let mut t = all_passed();
         t.record(check("true_random_number_generator"), Outcome::Absent);
         t.record(check("frames"), Outcome::Failed);
         assert_eq!(Tally::from_packed(t.to_packed()), t);
-        let both = 1 << check("mapping");
+        let both = check("mapping").bit();
         let forged = Tally::from_packed(both | (both << PACKED_FIELD_BITS));
         assert_eq!(forged.to_words(), [0, both, 0]);
         assert_eq!(
             Tally::from_packed(u64::MAX).to_words()[1].count_ones() as usize,
-            CHECKS
+            COUNT
         );
     }
 
@@ -696,23 +868,19 @@ mod tests {
     fn a_subject_line_names_its_thread() {
         let line = format!(
             "{}",
-            SubjectLine {
-                heads: HEADS,
-                thread: 8_589_934_611,
-                check: "supervised",
-            }
+            SubjectLine::new(HEADS, 8_589_934_611, check("supervised"))
         );
         assert_eq!(
             line,
             "example self-test subject: thread 8589934611, which the supervised check kills on purpose"
         );
-        assert_eq!(subject_thread(HEADS, &line), Some(8_589_934_611));
+        assert_eq!(SubjectLine::thread_in(HEADS, &line), Some(8_589_934_611));
         assert_eq!(
-            subject_thread(HEADS, "  user thread 19 killed: Data abort"),
+            SubjectLine::thread_in(HEADS, "  user thread 19 killed: Data abort"),
             None
         );
         assert_eq!(
-            subject_thread(HEADS, "example self-test subject: thread x"),
+            SubjectLine::thread_in(HEADS, "example self-test subject: thread x"),
             None
         );
         assert!(
@@ -743,7 +911,7 @@ mod tests {
         assert_eq!(
             format!("{}", t.verdict(HEADS)),
             format!(
-                "example self-test: 1 of {CHECKS} passed, 2 absent: block_device true_random_number_generator, 1 FAILED: clock"
+                "example self-test: v1 1 of {COUNT} passed, 2 absent: block_device true_random_number_generator, 1 FAILED: clock"
             )
         );
     }
@@ -751,14 +919,11 @@ mod tests {
     /// With every check recorded, nothing is failed for being unrecorded and the verdict is clean.
     #[test]
     fn a_full_tally_fails_nothing_unrecorded() {
-        let mut t = Tally::new();
-        for i in 0..CHECKS {
-            t.record(i, Outcome::Passed);
-        }
+        let mut t = all_passed();
         assert_eq!(t.fail_unrecorded().count(), 0);
         assert_eq!(
             format!("{}", t.verdict(HEADS)),
-            format!("example self-test: {CHECKS} of {CHECKS} passed")
+            format!("example self-test: v1 {COUNT} of {COUNT} passed")
         );
     }
 
@@ -766,10 +931,7 @@ mod tests {
     /// for being unrecorded.
     #[test]
     fn failed_and_absent_checks_are_not_unrecorded() {
-        let mut t = Tally::new();
-        for i in 0..CHECKS {
-            t.record(i, Outcome::Passed);
-        }
+        let mut t = all_passed();
         t.record(check("clock"), Outcome::Failed);
         t.record(check("true_random_number_generator"), Outcome::Absent);
         assert_eq!(t.fail_unrecorded().count(), 0);
@@ -782,20 +944,6 @@ mod tests {
         let _ = check("not_a_check");
     }
 
-    /// The line keeps the column widths the kernel always printed.
-    #[test]
-    fn a_check_line_keeps_its_columns() {
-        let line = CheckLine {
-            name: "timer",
-            outcome: Outcome::Passed,
-            detail: format_args!("advanced"),
-        };
-        assert_eq!(
-            format!("{line}"),
-            "  self-test       : timer      ok      advanced"
-        );
-    }
-
     /// **What the writer prints, the reader reads back**, for every combination of outcomes the
     /// tally can hold: the counts, and each name list in order. The test that fails when a
     /// separator changes on one side only.
@@ -803,14 +951,15 @@ mod tests {
     fn a_printed_verdict_parses_back_to_its_tally() {
         for (passed, absent, failed) in [
             (0usize, 0usize, 0usize),
-            (CHECKS, 0, 0),
-            (CHECKS - 2, 1, 1),
+            (COUNT, 0, 0),
+            (COUNT - 2, 1, 1),
             (1, 3, 2),
-            (0, 0, CHECKS),
-            (0, CHECKS, 0),
+            (0, 0, COUNT),
+            (0, COUNT, 0),
         ] {
             let mut t = Tally::new();
-            for i in 0..CHECKS {
+            for check in Check::all() {
+                let i = check.index;
                 let outcome = if i < passed {
                     Outcome::Passed
                 } else if i < passed + absent {
@@ -818,17 +967,22 @@ mod tests {
                 } else if i < passed + absent + failed {
                     Outcome::Failed
                 } else {
-                    Outcome::Passed
+                    continue;
                 };
-                t.record(i, outcome);
+                t.record(check, outcome);
             }
             let line = format!("{}", t.verdict(HEADS));
-            let read = ParsedVerdict::in_line(HEADS, &line)
+            let read = ParsedVerdict::find_in(HEADS, &line)
                 .expect("the printed verdict has its head")
                 .expect("the printed verdict parses");
-            let expected = |mask: u64| -> Vec<&'static str> { super::names(mask).collect() };
-            assert_eq!(read.total, CHECKS, "{line}");
-            assert_eq!(read.passed, t.passed.count_ones() as usize, "{line}");
+            let expected =
+                |mask: u64| -> Vec<&'static str> { checks_in(mask).map(Check::name).collect() };
+            assert_eq!(read.total(), COUNT, "{line}");
+            assert_eq!(
+                read.passed_count(),
+                t.passed.count_ones() as usize,
+                "{line}"
+            );
             assert_eq!(
                 read.absent_count(),
                 t.absent.count_ones() as usize,
@@ -847,7 +1001,7 @@ mod tests {
     }
 
     /// A number needs a digit: text with none yields nothing, and a number stops at its first
-    /// non-digit.
+    /// non-digit. A count never begins with a zero unless it is zero.
     #[test]
     fn a_number_needs_a_digit_and_stops_at_a_non_digit() {
         assert_eq!(leading_number(b""), None);
@@ -855,6 +1009,12 @@ mod tests {
         assert_eq!(leading_number(b"42, 7"), Some((42, 2)));
         assert_eq!(count("x", 0), Err(Error::new(ErrorKind::MissingCount, 0)));
         assert_eq!(count("a 5 passed", 2), Ok((5, 3)));
+        assert_eq!(count("a 0 passed", 2), Ok((0, 3)));
+        assert_eq!(count("a 10", 2), Ok((10, 4)));
+        assert_eq!(
+            count("a 05 passed", 2),
+            Err(Error::new(ErrorKind::LeadingZero, 2))
+        );
         assert_eq!(
             count("a 99999999999999999999999", 2),
             Err(Error::new(ErrorKind::CountTooLarge, 2))
@@ -865,14 +1025,15 @@ mod tests {
     /// space, and takes an older kernel's total as printed.
     #[test]
     fn the_reader_takes_what_a_log_holds() {
-        let read = ParsedVerdict::in_line(
+        let read = ParsedVerdict::find_in(
             HEADS,
-            "\u{fffd}x example self-test: 4 of 5 passed, 1 absent: clock \r",
+            "\u{fffd}x example self-test: v1 4 of 5 passed, 1 absent: clock \r",
         )
         .expect("a verdict head after noise")
         .expect("a verdict after noise");
-        assert_eq!((read.passed, read.total), (4, 5));
+        assert_eq!((read.passed_count(), read.total()), (4, 5));
         assert_eq!(read.absent_names().collect::<Vec<_>>(), ["clock"]);
+        assert_eq!(read.failed_names().count(), 0);
         assert!(!read.is_red());
         assert!(read.has_known_total());
     }
@@ -882,47 +1043,78 @@ mod tests {
     #[test]
     fn only_a_listed_total_is_known() {
         let total = |text: &str| ParsedVerdict::parse(text).map(|v| v.has_known_total());
-        assert_eq!(total(&format!("0 of {CHECKS} passed")), Ok(true));
+        assert_eq!(total(&format!("v1 0 of {COUNT} passed")), Ok(true));
         for &earlier in EARLIER_SELF_TEST_CHECK_COUNTS {
-            assert_eq!(total(&format!("0 of {earlier} passed")), Ok(true));
+            assert_eq!(total(&format!("v1 0 of {earlier} passed")), Ok(true));
         }
-        for unknown in [0, 1, 14, CHECKS + 1] {
+        for unknown in [0, 1, 14, COUNT + 1] {
             assert_eq!(
-                total(&format!("0 of {unknown} passed")),
+                total(&format!("v1 0 of {unknown} passed")),
                 Ok(false),
                 "{unknown}"
             );
         }
     }
 
-    /// Anything that is not the grammar is refused, with the cause and the byte where the reader
-    /// stopped: a different separator, a wrong order, a bad name, text after the lists, a count
-    /// that does not fit.
+    /// **Every tail the writer cannot print is refused**, with the cause and the byte where the
+    /// reader stopped: no version or another one, a different separator, a wrong order, a bad or
+    /// empty name, a count that disagrees with its names or with the total, text after the lists,
+    /// a count that does not fit.
     #[test]
-    fn a_line_that_is_not_the_grammar_is_refused() {
+    fn a_tail_the_writer_cannot_print_is_refused() {
         use ErrorKind::*;
         for (tail, kind, offset) in [
-            ("", MissingCount, 0),
-            ("3 of three passed", MissingCount, 5),
-            ("3 off 4 passed", UnexpectedText, 1),
-            ("3 of 4 pass", UnexpectedText, 6),
-            ("3 of 4 passed,", TrailingText, 13),
+            ("", MissingVersion, 0),
+            ("3 of 4 passed", MissingVersion, 0),
+            ("v 3 of 4 passed", MissingCount, 1),
+            ("v2 3 of 4 passed", UnsupportedVersion { found: 2 }, 1),
+            ("v0 3 of 4 passed", UnsupportedVersion { found: 0 }, 1),
+            ("v01 3 of 4 passed", LeadingZero, 1),
+            ("v1, 3 of 4 passed", UnexpectedText, 2),
+            ("v1 ", UnexpectedText, 2),
+            ("v1 x", MissingCount, 3),
+            ("v1 3 of three passed", MissingCount, 8),
+            ("v1 3 off 4 passed", UnexpectedText, 4),
+            ("v1 3 of 4 pass", UnexpectedText, 9),
+            ("v1 3 of 04 passed", LeadingZero, 8),
+            ("v1 3 of 4 passed,", TrailingText, 16),
             (
-                "3 of 4 passed, 1 FAILED: clock, 1 absent: timer",
+                "v1 2 of 4 passed, 1 FAILED: clock, 1 absent: timer",
                 TrailingText,
-                30,
+                33,
             ),
             (
-                "3 of 4 passed, 1 absent: clock; 1 FAILED: timer",
+                "v1 2 of 4 passed, 1 absent: clock; 1 FAILED: timer",
                 UnexpectedByteInNames,
-                30,
+                33,
             ),
-            ("3 of 4 passed, 1 FAILED: Clock", UnexpectedByteInNames, 25),
-            ("3 of 4 passed, one absent: clock", MissingCount, 15),
-            ("3 of 4 passed, 1absent: clock", UnexpectedText, 16),
-            ("3 of 4 passed, 1 skipped: clock", TrailingText, 13),
-            ("3 of 4 passed and more", TrailingText, 13),
-            ("99999999999999999999999 of 4 passed", CountTooLarge, 0),
+            (
+                "v1 3 of 4 passed, 1 FAILED: Clock",
+                UnexpectedByteInNames,
+                28,
+            ),
+            ("v1 3 of 4 passed, one absent: clock", MissingCount, 18),
+            ("v1 3 of 4 passed, 1absent: clock", UnexpectedText, 19),
+            ("v1 3 of 4 passed, 1 skipped: clock", TrailingText, 16),
+            ("v1 3 of 4 passed and more", TrailingText, 16),
+            ("v1 3 of 4 passed, 0 absent: , 1 FAILED: a", EmptyName, 28),
+            ("v1 2 of 4 passed, 2 absent: a  b", EmptyName, 30),
+            ("v1 2 of 4 passed, 2 absent:  a b", EmptyName, 28),
+            ("v1 2 of 4 passed, 1 absent: a , 1 FAILED: b", EmptyName, 30),
+            ("v1 1 of 2 passed, 5 FAILED: a", CountMismatch, 18),
+            ("v1 0 of 2 passed, 1 FAILED: a b", CountMismatch, 18),
+            ("v1 99 of 3 passed", CountsExceedTotal, 9),
+            (
+                "v1 2 of 3 passed, 1 absent: a, 1 FAILED: b",
+                CountsExceedTotal,
+                8,
+            ),
+            (
+                "v1 0 of 1 passed, 1 absent: a, 1 FAILED: b",
+                CountsExceedTotal,
+                8,
+            ),
+            ("v1 99999999999999999999999 of 4 passed", CountTooLarge, 3),
         ] {
             let refusal = ParsedVerdict::parse(tail).expect_err(tail);
             assert_eq!(
@@ -933,48 +1125,92 @@ mod tests {
         }
     }
 
+    /// The counts may add up to less than the total, which a tally that never failed its
+    /// unrecorded checks prints, and up to the total exactly.
+    #[test]
+    fn counts_below_or_at_the_total_are_read() {
+        for tail in [
+            "v1 0 of 3 passed",
+            "v1 1 of 3 passed, 1 absent: a, 1 FAILED: b",
+            "v1 0 of 2 passed, 2 FAILED: a b",
+            "v1 0 of 1 passed, 1 absent: a",
+        ] {
+            assert!(ParsedVerdict::parse(tail).is_ok(), "{tail:?}");
+        }
+        let sum_overflows = format!("v1 {} of {} passed, 1 absent: a", usize::MAX, usize::MAX);
+        assert_eq!(
+            ParsedVerdict::parse(&sum_overflows).map_err(|e| e.kind()),
+            Err(ErrorKind::CountsExceedTotal)
+        );
+        let failed_overflows = format!("v1 {} of {} passed, 1 FAILED: a", usize::MAX, usize::MAX);
+        assert_eq!(
+            ParsedVerdict::parse(&failed_overflows).map_err(|e| e.kind()),
+            Err(ErrorKind::CountsExceedTotal)
+        );
+    }
+
     /// A line with no verdict head holds no verdict; a line with the head and a damaged tail is a
     /// refusal counted from the start of the line.
     #[test]
     fn no_head_is_none_and_a_damaged_tail_is_a_refusal() {
         assert_eq!(
-            ParsedVerdict::in_line(HEADS, "example self-test subject: thread 4"),
+            ParsedVerdict::find_in(HEADS, "example self-test subject: thread 4"),
             None
         );
-        assert_eq!(ParsedVerdict::in_line(HEADS, "nothing here"), None);
-        let refusal = ParsedVerdict::in_line(HEADS, "  example self-test: 3 of 4 passed!")
+        assert_eq!(ParsedVerdict::find_in(HEADS, "nothing here"), None);
+        let refusal = ParsedVerdict::find_in(HEADS, "  example self-test: v1 3 of 4 passed!")
             .expect("the line has the head")
             .expect_err("the tail is damaged");
         assert_eq!(refusal.kind(), ErrorKind::TrailingText);
-        assert_eq!(refusal.offset(), 34);
+        assert_eq!(refusal.offset(), 37);
+        let older = ParsedVerdict::find_in(HEADS, "example self-test: 5 of 5 passed")
+            .expect("the line has the head")
+            .expect_err("a line without a version is refused");
+        assert_eq!(
+            (older.kind(), older.offset()),
+            (ErrorKind::MissingVersion, 19)
+        );
     }
 
     /// A refusal prints its cause and its byte, in lower case and with no closing period.
     #[test]
     fn a_refusal_says_what_and_where() {
+        use ErrorKind::*;
         let printed = [
-            ErrorKind::MissingCount,
-            ErrorKind::CountTooLarge,
-            ErrorKind::UnexpectedText,
-            ErrorKind::UnexpectedByteInNames,
-            ErrorKind::TrailingText,
+            MissingVersion,
+            UnsupportedVersion { found: 2 },
+            MissingCount,
+            LeadingZero,
+            CountTooLarge,
+            UnexpectedText,
+            UnexpectedByteInNames,
+            EmptyName,
+            CountMismatch,
+            TrailingText,
+            CountsExceedTotal,
         ]
         .map(|kind| format!("{}", Error::new(kind, 7)));
         assert_eq!(
             printed,
             [
+                "no version where the verdict has one at byte 7",
+                "version 2, which this reader does not read at byte 7",
                 "no count where the verdict has one at byte 7",
+                "a count with a leading zero at byte 7",
                 "a count too large for a usize at byte 7",
                 "text other than the verdict's fixed words at byte 7",
                 "a byte no check name holds, in a name list at byte 7",
+                "an empty name in a name list at byte 7",
+                "a count that differs from the names listed after it at byte 7",
                 "text after the verdict's last list at byte 7",
+                "more checks counted than the total at byte 7",
             ]
         );
-        let refusal: &dyn core::error::Error = &Error::new(ErrorKind::TrailingText, 0);
+        let refusal: &dyn core::error::Error = &Error::new(TrailingText, 0);
         assert!(refusal.source().is_none());
     }
 
-    /// Each outcome prints its word in the same column.
+    /// Each outcome prints its word in the same column, the widths the kernel always printed.
     #[test]
     fn every_outcome_keeps_the_check_line_columns() {
         for (outcome, printed) in [
@@ -991,11 +1227,7 @@ mod tests {
                 "  self-test       : clock      absent  read 3 s",
             ),
         ] {
-            let line = CheckLine {
-                name: "clock",
-                outcome,
-                detail: format_args!("read 3 s"),
-            };
+            let line = CheckLine::new(check("clock"), outcome, format_args!("read 3 s"));
             assert_eq!(format!("{line}"), printed);
         }
     }

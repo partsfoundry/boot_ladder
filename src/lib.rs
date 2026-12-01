@@ -29,22 +29,22 @@
 //!
 //! ```
 //! use boot_ladder::Heads;
-//! use boot_ladder::verdict::{Outcome, ParsedVerdict, Tally, check};
+//! use boot_ladder::verdict::{Check, Outcome, ParsedVerdict, Tally, check};
 //!
 //! let heads = Heads::new("example");
 //!
 //! // The printer: every check passes but one, which the machine has nothing for.
 //! let mut tally = Tally::new();
-//! for name in boot_ladder::SELF_TEST_CHECKS {
-//!     tally.record(check(name), Outcome::Passed);
+//! for each in Check::all() {
+//!     tally.record(each, Outcome::Passed);
 //! }
 //! tally.record(const { check("clock") }, Outcome::Absent);
 //! let line = tally.verdict(heads).to_string();
-//! assert_eq!(line, "example self-test: 14 of 15 passed, 1 absent: clock");
+//! assert_eq!(line, "example self-test: v1 14 of 15 passed, 1 absent: clock");
 //!
 //! // The reader, with bytes a serial link put in front of the head.
 //! let noisy = format!("\u{fffd}{line}\r");
-//! let read = ParsedVerdict::in_line(heads, &noisy)
+//! let read = ParsedVerdict::find_in(heads, &noisy)
 //!     .expect("the line has the verdict head")
 //!     .expect("the tail is the grammar");
 //! assert!(!read.is_red() && read.has_known_total());

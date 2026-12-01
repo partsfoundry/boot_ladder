@@ -13,15 +13,42 @@ use core::ops::Range;
 /// The shapes are fixed here; only the name before them is the caller's. With the name `example`,
 /// [`banner`](Heads::banner) is `example on ` and [`self_test`](Heads::self_test) is
 /// `example self-test: `.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// # Examples
+///
+/// The program that prints a line and the program that reads it build the same heads:
+///
+/// ```
+/// use boot_ladder::Heads;
+///
+/// const HEADS: Heads<'static> = Heads::new("example");
+///
+/// // The printer.
+/// let line = format!("{}aarch64, 4 processor(s)", HEADS.machine());
+/// assert_eq!(line, "example machine: aarch64, 4 processor(s)");
+///
+/// // A reader of the same system's log.
+/// let tail = HEADS.machine().strip_prefix_of(&line);
+/// assert_eq!(tail, Some("aarch64, 4 processor(s)"));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Heads<'a> {
     system: &'a str,
 }
 
 impl<'a> Heads<'a> {
     /// The heads of the system called `system`, the word every one of its heads begins with.
+    #[must_use]
     pub const fn new(system: &'a str) -> Self {
         Self { system }
+    }
+
+    /// **The system's name**, as [`new`](Heads::new) took it: the word every head begins with.
+    ///
+    /// The name of this method is provisional.
+    #[must_use]
+    pub const fn system(&self) -> &'a str {
+        self.system
     }
 
     const fn head(&self, shape: &'static str) -> Head<'a> {
@@ -40,6 +67,7 @@ impl<'a> Heads<'a> {
     ///
     /// Deliberately generic across architectures: a recognizer that knew only one board's wording
     /// would report a healthy board of another kind as never having booted.
+    #[must_use]
     pub const fn banner(&self) -> Head<'a> {
         self.head(" on ")
     }
@@ -49,6 +77,7 @@ impl<'a> Heads<'a> {
     /// Printed by the kernel as the **last** line of its machine description, and that position is
     /// the point: reaching it means the whole description printed, which is the claim a ladder rung
     /// should make. A header would only have meant the block started.
+    #[must_use]
     pub const fn machine(&self) -> Head<'a> {
         self.head(" machine: ")
     }
@@ -60,6 +89,7 @@ impl<'a> Heads<'a> {
     /// kernel's; the kernel prints it itself only when it has no such program to hand the rest to.
     /// [`crate::verdict::Verdict`] renders it. The counts are there on success as well as on
     /// failure, so that "ran nothing and passed" is distinguishable from "ran the set and passed".
+    #[must_use]
     pub const fn self_test(&self) -> Head<'a> {
         self.head(" self-test: ")
     }
@@ -71,6 +101,7 @@ impl<'a> Heads<'a> {
     /// Deliberately not [`self_test`](Heads::self_test) with more after it: a matcher that finds
     /// the verdict by its head must not find this line. [`crate::verdict::SubjectLine`] renders it
     /// and [`crate::verdict::subject_thread`] reads it back.
+    #[must_use]
     pub const fn self_test_subject(&self) -> Head<'a> {
         self.head(" self-test subject: thread ")
     }
@@ -82,6 +113,7 @@ impl<'a> Heads<'a> {
     /// hands over to the first program, so it says the machine was described and the kernel's half
     /// of [`SELF_TEST_CHECKS`](crate::SELF_TEST_CHECKS) ran. The
     /// [`self_test`](Heads::self_test) verdict follows it and says whether they passed.
+    #[must_use]
     pub const fn core_runs(&self) -> Head<'a> {
         self.head(": the capability core runs on ")
     }
@@ -94,6 +126,7 @@ impl<'a> Heads<'a> {
     /// rather than a halt is the signal that the boot finished. Match it whole, without the period.
     ///
     /// See the crate's `BUGS` for why the banner and not the prompt itself.
+    #[must_use]
     pub const fn shell_banner(&self) -> Head<'a> {
         self.head(" capability shell")
     }
@@ -104,6 +137,7 @@ impl<'a> Heads<'a> {
     /// Not a rung, but a line two binaries agree on: the kernel prints it when its boot command
     /// line asks it to hold, and a host that wants a screendump waits for it, takes the dump and
     /// answers. A boot that was not asked to hold never prints it.
+    #[must_use]
     pub const fn screen_held(&self) -> Head<'a> {
         self.head(" screen: held for the host; ")
     }
@@ -114,7 +148,7 @@ impl<'a> Heads<'a> {
 /// Prints as the two pieces back to back. A reader matches it with [`find_in`](Head::find_in),
 /// [`is_in`](Head::is_in) or [`strip_prefix_of`](Head::strip_prefix_of), each of which answers
 /// exactly as the same `str` method would for the two pieces joined.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Head<'a> {
     system: &'a str,
     shape: &'static str,
@@ -123,28 +157,82 @@ pub struct Head<'a> {
 impl<'a> Head<'a> {
     /// **The byte range of the first place `text` holds this head**, or `None` when it holds none.
     /// The tail a reader parses starts at the range's end.
+    ///
+    /// It reads a whole transcript as well as one line: the search walks the text once, keyed on
+    /// the shape's first byte.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use boot_ladder::Heads;
+    ///
+    /// let head = Heads::new("example").banner();
+    /// // A serial link put a corrupted byte before the head.
+    /// let line = "\u{fffd}example on riscv64 (sv39)";
+    /// let found = head.find_in(line).expect("the line holds the banner");
+    /// assert_eq!(&line[found.end..], "riscv64 (sv39)");
+    /// assert_eq!(head.find_in("an example of nothing"), None);
+    /// ```
+    #[must_use]
     pub fn find_in(&self, text: &str) -> Option<Range<usize>> {
-        // Every character boundary is a candidate start, so overlapping names are all tried.
-        text.char_indices().find_map(|(start, _)| {
-            let after = start + self.system.len();
-            let rest = text[start..].strip_prefix(self.system)?;
-            rest.starts_with(self.shape)
-                .then(|| start..after + self.shape.len())
-        })
+        self.find_in_bytes(text.as_bytes())
     }
 
     /// Whether `text` holds this head anywhere.
+    #[must_use]
     pub fn is_in(&self, text: &str) -> bool {
         self.find_in(text).is_some()
     }
 
     /// **`text` after this head**, when `text` begins with it, or `None`.
+    #[must_use]
     pub fn strip_prefix_of<'t>(&self, text: &'t str) -> Option<&'t str> {
         text.strip_prefix(self.system)?.strip_prefix(self.shape)
     }
 
+    /// **[`find_in`](Head::find_in) over bytes**, for a reader whose console delivers bytes that
+    /// are not always UTF-8 and that has no allocator to convert them. It answers as `find_in`
+    /// does for the same text.
+    ///
+    /// The name of this method is provisional.
+    #[must_use]
+    pub fn find_in_bytes(&self, text: &[u8]) -> Option<Range<usize>> {
+        let (system, shape) = (self.system.as_bytes(), self.shape.as_bytes());
+        // Every shape is non-empty, so the search keys on the shape and then looks back for the
+        // name. The first shape with the name before it is the earliest head, since the name's
+        // length is fixed.
+        let last = text.len().checked_sub(shape.len())?;
+        (system.len()..=last)
+            .find(|&at| {
+                text[at] == shape[0]
+                    && text[at..].starts_with(shape)
+                    && text[..at].ends_with(system)
+            })
+            .map(|at| at - system.len()..at + shape.len())
+    }
+
+    /// Whether the bytes `text` hold this head anywhere, as [`is_in`](Head::is_in) answers for
+    /// text.
+    ///
+    /// The name of this method is provisional.
+    #[must_use]
+    pub fn is_in_bytes(&self, text: &[u8]) -> bool {
+        self.find_in_bytes(text).is_some()
+    }
+
+    /// **The bytes `text` after this head**, when `text` begins with it, or `None`, as
+    /// [`strip_prefix_of`](Head::strip_prefix_of) answers for text.
+    ///
+    /// The name of this method is provisional.
+    #[must_use]
+    pub fn strip_prefix_of_bytes<'t>(&self, text: &'t [u8]) -> Option<&'t [u8]> {
+        text.strip_prefix(self.system.as_bytes())?
+            .strip_prefix(self.shape.as_bytes())
+    }
+
     /// **The two pieces, in the order they print**: the system's name, then the shape. For a
     /// printer with no formatter, which writes each in turn.
+    #[must_use]
     pub const fn parts(&self) -> [&'a str; 2] {
         [self.system, self.shape]
     }
@@ -228,12 +316,42 @@ mod tests {
                         assert_eq!(head.find_in(&text), want, "{joined:?} in {text:?}");
                         assert_eq!(head.is_in(&text), text.contains(&joined));
                         assert_eq!(head.strip_prefix_of(&text), text.strip_prefix(&joined));
+                        let bytes = text.as_bytes();
+                        assert_eq!(head.find_in_bytes(bytes), want, "{joined:?} in {text:?}");
+                        assert_eq!(head.is_in_bytes(bytes), text.contains(&joined));
+                        assert_eq!(
+                            head.strip_prefix_of_bytes(bytes),
+                            text.strip_prefix(&joined).map(str::as_bytes)
+                        );
                     }
                 }
             }
         }
         let doubled = Heads::new("aa").banner();
         assert_eq!(doubled.find_in("aaa on "), Some(1..7));
+    }
+
+    /// The byte matchers read past bytes that are not UTF-8, which a corrupted serial link
+    /// delivers, and find the head after them.
+    #[test]
+    fn the_byte_readers_take_bytes_that_are_not_text() {
+        let line = b"\xff\xfeexample self-test: 3 of 3 passed\xc0";
+        let head = HEADS.self_test();
+        assert_eq!(head.find_in_bytes(line), Some(2..21));
+        assert!(head.is_in_bytes(line));
+        assert!(!head.is_in_bytes(b"\xffexample self-test:"));
+        assert_eq!(
+            head.strip_prefix_of_bytes(&line[2..]),
+            Some(&b"3 of 3 passed\xc0"[..])
+        );
+        assert_eq!(head.strip_prefix_of_bytes(line), None);
+    }
+
+    /// The heads give back the name they were built from.
+    #[test]
+    fn the_heads_keep_their_system_name() {
+        assert_eq!(HEADS.system(), "example");
+        assert_eq!(Heads::new("").system(), "");
     }
 
     /// Every head but the shell banner ends in a space or punctuation, the boundary a reader

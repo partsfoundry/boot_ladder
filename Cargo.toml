@@ -6,9 +6,13 @@ rust-version = "1.88"
 description = "The fixed heads of the lines a kernel and its shell print while booting, and the self-test verdict they share, as code both the printer and the reader use"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/partsfoundry/boot_ladder"
+documentation = "https://docs.rs/boot_ladder"
 readme = "README.md"
 keywords = ["no-std", "boot", "console", "serial"]
-categories = ["no-std", "embedded"]
+categories = ["no-std", "no-std::no-alloc", "embedded"]
+# What the package carries: the crate, its proofs' falsification patches and the licenses. The
+# repository's workflows, hooks and process documents stay out.
+include = ["/src/**", "/falsifications/**", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
 publish = false     # set to `true` only in the release that publishes
 
 # The lines a boot prints on a console, as the exact bytes: each head is a system's name followed

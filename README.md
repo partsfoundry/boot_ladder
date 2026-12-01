@@ -20,17 +20,26 @@ matches a line in place, so neither side allocates.
 Finding the verdict in a transcript, and deciding whether it is red:
 
 ```rust
-use boot_ladder::{Heads, verdict::ParsedVerdict};
+use boot_ladder::Heads;
+use boot_ladder::verdict::{Error, ParsedVerdict};
 
-let heads = Heads::new("example");
-let line = "\u{fffd} example self-test: 12 of 15 passed, 3 absent: clock, 1 FAILED: entropy";
+fn main() -> Result<(), Error> {
+    let heads = Heads::new("example");
+    let line = "\u{fffd} example self-test: 11 of 15 passed, 3 absent: block_device clock \
+                true_random_number_generator, 1 FAILED: entropy";
 
-// The head is found after the noise, and the tail is read through the shared grammar.
-assert!(heads.self_test().is_in(line));
-let verdict = ParsedVerdict::in_line(heads, line).unwrap();
-assert_eq!((verdict.passed, verdict.total), (12, 15));
-assert!(verdict.is_red());
-assert_eq!(verdict.failed_names().collect::<Vec<_>>(), ["entropy"]);
+    // The head is found after the noise, and the tail is read through the shared grammar. `None`
+    // means the line holds no verdict; a damaged verdict is an `Error` with the byte it stops at.
+    assert!(heads.self_test().is_in(line));
+    if let Some(verdict) = ParsedVerdict::in_line(heads, line) {
+        let verdict = verdict?;
+        // A total the check list never had is a failure, however many checks passed.
+        assert!(verdict.has_known_total());
+        assert!(verdict.is_red());
+        assert_eq!(verdict.failed_names().collect::<Vec<_>>(), ["entropy"]);
+    }
+    Ok(())
+}
 ```
 
 Printing a head:
@@ -72,7 +81,15 @@ example self-test: 13 of 15 passed, 2 FAILED: userspace entropy
 A verdict is green unless it carries a `FAILED:` list. An `absent:` list names checks the machine
 has no device for; whether an absence is acceptable is the reader's board profile to say. The
 total is `SELF_TEST_CHECKS.len()` for a kernel built from the same version, and one of
-`EARLIER_SELF_TEST_CHECK_COUNTS` for an older one.
+`EARLIER_SELF_TEST_CHECK_COUNTS` for an older one. `ParsedVerdict::has_known_total` says whether
+it is either, and a reader fails a verdict whose total is neither.
+
+A line with no verdict head holds no verdict, and `ParsedVerdict::in_line` answers `None`. A
+damaged tail after the head is a refusal, `verdict::Error`. Its `kind` says what the reader found
+and its `offset` says where. A corrupted verdict therefore never reads as a boot that printed none.
+
+A console may deliver bytes that are not UTF-8. A reader with no allocator to convert them matches
+a head with `Head::find_in_bytes` and the other byte forms.
 
 ## Version policy
 

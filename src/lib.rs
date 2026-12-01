@@ -22,6 +22,36 @@
 //! The self-test verdict has a grammar of its own, which [`verdict::Verdict`] prints and
 //! [`verdict::ParsedVerdict`] reads, so the writer and every reader share one definition.
 //!
+
+//! # Examples
+//!
+//! The self-test records its checks, prints the verdict, and a console reader reads it back:
+//!
+//! ```
+//! use boot_ladder::Heads;
+//! use boot_ladder::verdict::{Outcome, ParsedVerdict, Tally, check};
+//!
+//! let heads = Heads::new("example");
+//!
+//! // The printer: every check passes but one, which the machine has nothing for.
+//! let mut tally = Tally::new();
+//! for name in boot_ladder::SELF_TEST_CHECKS {
+//!     tally.record(check(name), Outcome::Passed);
+//! }
+//! tally.record(const { check("clock") }, Outcome::Absent);
+//! let line = tally.verdict(heads).to_string();
+//! assert_eq!(line, "example self-test: 14 of 15 passed, 1 absent: clock");
+//!
+//! // The reader, with bytes a serial link put in front of the head.
+//! let noisy = format!("\u{fffd}{line}\r");
+//! let read = ParsedVerdict::in_line(heads, &noisy)
+//!     .expect("the line has the verdict head")
+//!     .expect("the tail is the grammar");
+//! assert!(!read.is_red() && read.has_known_total());
+//! assert_eq!(read.absent_names().collect::<Vec<_>>(), ["clock"]);
+//! ```
+//!
+
 //! # BUGS
 //!
 //! - Nothing gates that a new rung is added here rather than as a fresh literal in a program; review

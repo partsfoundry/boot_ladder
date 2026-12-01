@@ -38,8 +38,18 @@ pub struct Heads<'a> {
 
 impl<'a> Heads<'a> {
     /// The heads of the system called `system`, the word every one of its heads begins with.
+    ///
+    /// # Panics
+    ///
+    /// When `system` is empty, or holds white space or a control character: a head is matched
+    /// anywhere in a line, so its name must be one word. In a `const` the panic stops the build.
     #[must_use]
     pub const fn new(system: &'a str) -> Self {
+        assert!(!system.is_empty(), "a system name is empty");
+        assert!(
+            is_one_word(system.as_bytes()),
+            "a system name holds white space or a control character"
+        );
         Self { system }
     }
 
@@ -82,7 +92,7 @@ impl<'a> Heads<'a> {
         self.head(" machine: ")
     }
 
-    /// **The self-test verdict: `<system> self-test: 13 of 13 passed`, `... , 2 absent: <names>`,
+    /// **The self-test verdict: `<system> self-test: v1 15 of 15 passed`, `... , 2 absent: <names>`,
     /// or `... , 1 FAILED: <names>`.**
     ///
     /// Printed by the userspace self-test program once it has run its checks on top of the
@@ -100,7 +110,7 @@ impl<'a> Heads<'a> {
     ///
     /// Deliberately not [`self_test`](Heads::self_test) with more after it: a matcher that finds
     /// the verdict by its head must not find this line. [`crate::verdict::SubjectLine`] renders it
-    /// and [`crate::verdict::subject_thread`] reads it back.
+    /// and [`SubjectLine::thread_in`](crate::verdict::SubjectLine::thread_in) reads it back.
     #[must_use]
     pub const fn self_test_subject(&self) -> Head<'a> {
         self.head(" self-test subject: thread ")
@@ -245,6 +255,39 @@ impl fmt::Display for Head<'_> {
     }
 }
 
+/// **Whether `name` holds no white space and no control character**, in a `const fn`, where
+/// `char::is_control` cannot be called. A code point of four bytes is neither, so only the first
+/// three bytes' worth of a code point is decoded.
+const fn is_one_word(name: &[u8]) -> bool {
+    let mut rest = name;
+    while let [lead, ..] = *rest {
+        let (code, length) = match lead {
+            0x00..=0x7F => (lead as u32, 1),
+            0xC0..=0xDF => ((((lead & 0x1F) as u32) << 6) + continuation(rest, 1), 2),
+            0xE0..=0xEF => (
+                (((lead & 0x0F) as u32) << 12)
+                    + (continuation(rest, 1) << 6)
+                    + continuation(rest, 2),
+                3,
+            ),
+            _ => (0x1_0000, 4),
+        };
+        let Some(c) = char::from_u32(code) else {
+            return false;
+        };
+        if c.is_whitespace() || matches!(code, 0x00..=0x1F | 0x7F..=0x9F) {
+            return false;
+        }
+        rest = rest.split_at(length).1;
+    }
+    true
+}
+
+/// The six payload bits of the continuation byte at `at` in `bytes`.
+const fn continuation(bytes: &[u8], at: usize) -> u32 {
+    (bytes[at] & 0x3F) as u32
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -297,7 +340,7 @@ mod tests {
             "example on riscv64",
             "  example on riscv64",
             "example example on x",
-            "exampleexample self-test: 3 of 3 passed",
+            "exampleexample self-test: v1 3 of 3 passed",
             "\u{fffd}example machine: aarch64, 4 processor(s)",
             "example: the capability core runs on x86_64.",
             "example capability shell. naming a resource",
@@ -306,7 +349,7 @@ mod tests {
             "nothing here",
             "example",
         ];
-        for system in ["example", "aa", "a", ""] {
+        for system in ["example", "aa", "a", "\u{e9}t\u{e9}", "\u{1f600}"] {
             let heads = Heads::new(system);
             for head in all(heads) {
                 let joined: String = format!("{head}");
@@ -351,7 +394,57 @@ mod tests {
     #[test]
     fn the_heads_keep_their_system_name() {
         assert_eq!(HEADS.system(), "example");
-        assert_eq!(Heads::new("").system(), "");
+        assert_eq!(Heads::new("\u{e9}t\u{e9}").system(), "\u{e9}t\u{e9}");
+    }
+
+    /// A name that is not one word is refused, whatever kind of space or control splits it.
+    #[test]
+    fn a_name_that_is_not_one_word_is_refused() {
+        for name in [
+            "",
+            " ",
+            "a b",
+            "a\tb",
+            "a\n",
+            "\0",
+            "a\u{7f}",
+            "a\u{85}",
+            "a\u{9f}",
+            "a\u{a0}",
+            "a\u{2003}b",
+            "a\u{3000}",
+        ] {
+            let refused = std::panic::catch_unwind(|| Heads::new(name)).is_err();
+            assert!(refused, "{name:?}");
+        }
+        for name in ["a", "a-b", "a_b", "\u{a1}", "\u{e9}", "\u{1f600}"] {
+            let accepted = std::panic::catch_unwind(|| Heads::new(name)).is_ok();
+            assert!(accepted, "{name:?}");
+        }
+    }
+
+    /// Each byte of a code point counts at its own weight. Every name here is refused or accepted
+    /// by its whole code point, and a decoding that shifted, dropped or mixed a byte's bits would
+    /// land on a different one: `\u{c9}`'s low bits alone are a tab, `\u{3020}`'s are a space and
+    /// `\u{205f}`'s middle bits are what make it white space.
+    #[test]
+    fn each_byte_of_a_code_point_counts() {
+        for name in [
+            "\u{1f}", "\u{20}", "\u{7f}", "\u{85}", "\u{9f}", "\u{a0}", "\u{1680}", "\u{205f}",
+        ] {
+            assert!(!is_one_word(name.as_bytes()), "{name:?}");
+        }
+        for name in [
+            "\u{7e}",
+            "\u{a1}",
+            "\u{c9}",
+            "\u{7ff}",
+            "\u{3020}",
+            "\u{fffd}",
+            "\u{1f600}",
+        ] {
+            assert!(is_one_word(name.as_bytes()), "{name:?}");
+        }
     }
 
     /// Every head but the shell banner ends in a space or punctuation, the boundary a reader

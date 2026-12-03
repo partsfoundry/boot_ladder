@@ -2,3 +2,7 @@
 #   src/lib.rs:4 # swapping the operand order is the same arithmetic
 # A line without a reason is refused, and a line naming a survivor that no longer exists is
 # refused too, so this list can only shrink by a diff that says why.
+
+src/verdict.rs:94 # `i *= 1` never advances, so the byte comparison never ends; the tests hang rather than pass
+src/verdict.rs:198 # `record`, `from_words` and `fail_unrecorded` set a check's bit in at most one word, so `^` of the three words is their `|`
+src/verdict.rs:228 # every word holds only listed checks' bits, which fit in PACKED_FIELD_BITS, so the shifted fields never overlap and `^` is `|`
